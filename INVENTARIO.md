@@ -1,41 +1,45 @@
-# Ocultação de Inventário
+# Ocultação de inventário e filtro de senhas
 
-> Envie um pacote falso de inventário vazio ao conectar e restaure o inventário real apenas no evento pós-login, impedindo que cheats leiam itens antes da senha.
+**Classes:** `InventoryHideGuard`, `ConsolePasswordFilter`, `Log4jPasswordFilter`, `PasswordFilterManager`
+**Opções:** `settings.hide-inventory-packets` (padrão `true`) em `Settings.yml`; `settings.network-level-guard` em `Settings.yml`
 
-## Como funciona
+## Ocultação de inventário
 
-`InventoryHideGuard` instala um `ChannelDuplexHandler` no pipeline Netty do jogador (`addBefore("packet_handler", ...)`) assim que `NetworkAuthGuard.attach(...)` é chamado no join, desde que:
+### Problema
 
-- `settings.network-level-guard: true`, e
-- `settings.hide-inventory-packets: true` (ambos `true` por padrão).
+Antes da senha, um cliente modificado pode ler os itens do inventário do jogador pelos pacotes de container e usar essa informação antes da autenticação.
 
-Enquanto `AuthManager.isAuthenticated(uuid)` for `false`, o handler intercepta pacotes de saída de conteúdo de janela/inventário:
+### Como funciona
 
-- `PacketPlayOutWindowItems` (1.8.x–1.12)
-- `ClientboundContainerSetContentPacket` (1.13+)
-- `PacketPlayOutOpenWindow`
+1. Enquanto a conta pirata não autenticou, `InventoryHideGuard` substitui o conteúdo de containers enviado ao cliente por uma lista vazia (itens AIR).
+2. O inventário real é restaurado somente depois do evento de pós-login.
+3. A proteção usa reflexão genérica sobre o pacote Netty, sem depender de NMS.
 
-e devolve uma cópia com a lista/array de `ItemStack` **vazio** (itens `AIR`), sem depender de classes NMS específicas (reflexão genérica sobre o pacote Netty). Assim, qualquer mod/cheat que inspecione o tráfego antes do login vê apenas um inventário vazio.
+### Condições para estar ativa
 
-**Restauração**: no evento pós-login (`AuthManager.authenticate(...)`), `InventoryHideGuard.restore(plugin, player)` remove o handler e solicita `updateInventory()` no handle NMS quando disponível, devolvendo o inventário real. `detach(player)` também é chamado no logout e em `NetworkAuthGuard.detach`.
+- `settings.network-level-guard: true`
+- `settings.hide-inventory-packets: true`
+- Canal de rede do jogador disponível e ativo
 
-## Configuração
+Se o canal não estiver disponível, a proteção não é aplicada àquele jogador.
 
-`Settings.yml`:
-```yaml
-  network-level-guard: true
-  hide-inventory-packets: true
-```
+## Filtro de senhas no console
 
-`SecurityAPI.isInventoryHideActive(uuid)` informa se o handler está ativo para aquele jogador.
+### Problema
 
-## Camadas relacionadas
+Comandos como `/login <senha>` e `/register <senha> <senha>` podem aparecer nos logs do servidor quando o console registra o comando executado.
 
-- `NetworkAuthGuard` bloqueia pacotes de **entrada** (movimento, interação, cliques, comandos) antes da autenticação.
-- `VirtualLimbo` (desligado por padrão em `spawns.yml`) mantém o jogador em chunks vazios até o login.
-- `AuthManager` congela **apenas contas pirata** (posição, inventário e comandos travados), sem interferir na sessão curta de contas originais.
+### Como funciona
 
-## Limitações honestas
+- `ConsolePasswordFilter` (JUL) e `Log4jPasswordFilter` (Log4j2, em Paper/Purpur) procuram a linha `issued server command` com um comando protegido e removem o conteúdo sensível.
+- `PasswordFilterManager` instala o filtro disponível: Log4j2 quando existe, JUL como alternativa.
+- Os comandos protegidos são registrados em `ConsolePasswordFilter.protectCommand` e a detecção principal passa pelo módulo nativo, com a versão Java como alternativa.
 
-- A interceptação usa reflexão sobre nomes de classes de pacote Netty; em versões futuras com nomes diferentes, os eventos Bukkit de freeze/inventário continuam protegendo o jogador e o handler é ignorado com segurança (`catch (Throwable ignored)`), sem quebrar o servidor.
-- A proteção cobre o **conteúdo enviado ao cliente antes do login**; não substitui a validação de inventário no servidor nem o firewall/forwarding descritos em [`UUID-SPOOFING.md`](UUID-SPOOFING.md).
+### Opção relacionada
+
+`settings.hide-passwords-in-console: false` (padrão) controla a ocultação de senhas nas mensagens de console do próprio plugin. Ative se quiser ocultação mais forte.
+
+## Limites
+
+- Ocultação de inventário não protege contas premium nem Bedrock, que são autenticadas automaticamente.
+- O filtro de console trata apenas a linha de comando emitida pelo servidor. Plugins que imprimem senhas por conta própria não são cobertos.
